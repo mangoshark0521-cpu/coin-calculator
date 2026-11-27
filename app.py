@@ -179,13 +179,13 @@ def analyze_coin_features(img_rgb, img_hsv, img_lab, cx, cy, radius, bg_lab):
     # 雙色判斷（20元外圈金黃、內圈銀白）：外圈 b* 明顯高於內圈 b*
     is_bimetal = (out_b - in_b > 8.0) and (out_s - in_s > 15.0)
 
-    # 銀色判斷：飽和度低，且黃度 b* 與紅度 a* 都接近中性
-    is_silver = (full_s < 42.0) and (abs(full_b - 128.0) < 12.0)
+    # 銀色判斷：飽和度較低，且黃度 b* 與紅度 a* 接近中性（放寬門檻以適應室內黃光）
+    is_silver = (full_s < 52.0) and (abs(full_b - 128.0) < 16.0) and ((full_a - 128.0) < 8.0)
 
     # 紅銅色（1元）vs 金黃色（50元）
-    # 1元偏紅（a* 較高），50元偏黃（b* 明顯高於 a*）
-    is_copper_red = (not is_silver) and ((full_a - 128.0) > 6.0) and ((full_b - full_a) < 12.0)
-    is_gold = (not is_silver) and (not is_copper_red) and (full_b > 138.0)
+    # 1元偏紅（a* 較高），50元偏黃（b* 明顯高於 a* 且飽和度夠高）
+    is_copper_red = (not is_silver) and ((full_a - 128.0) > 5.0) and ((full_b - full_a) < 12.0)
+    is_gold = (not is_silver) and (not is_copper_red) and (full_b > 142.0) and (full_s > 45.0)
 
     return {
         "is_bimetal": is_bimetal,
@@ -229,6 +229,10 @@ def classify_coins_group(circles, img_rgb, max_coin_hint="自動判斷"):
         for (cx, cy, r) in circles
     ]
 
+    # 用最大硬幣群組的中位數半徑作為基準，避免單枚硬幣陰影偏大而壓低其他硬幣的推算直徑
+    largest_radii = [r for (_, _, r) in circles if r >= max_r * 0.94]
+    ref_r = float(np.median(largest_radii)) if largest_radii else float(max_r)
+
     # 決定最大那枚硬幣的基準直徑（mm）：先看大小分佈，再看顏色特徵
     if max_coin_hint != "自動判斷":
         hint_mm = {50: 28.0, 20: 26.85, 10: 26.0, 5: 22.0, 1: 20.0}[int(max_coin_hint.replace("元", ""))]
@@ -243,7 +247,7 @@ def classify_coins_group(circles, img_rgb, max_coin_hint="自動判斷"):
             # 最大枚是銀色：可能是 10元(26mm) 或 5元(22mm)
             # 若存在更小的紅銅色(1元)且直徑比在 0.87~0.94 之間 (20/22 ≈ 0.909)，最大為 5元(22mm)
             smaller_ratios = [
-                (r / max_r, f) for (_, _, r), f in zip(circles, features_list)
+                (r / ref_r, f) for (_, _, r), f in zip(circles, features_list)
                 if r < max_r * 0.94
             ]
             if smaller_ratios and all(0.87 <= ratio <= 0.94 and not f["is_silver"] for ratio, f in smaller_ratios):
@@ -256,11 +260,11 @@ def classify_coins_group(circles, img_rgb, max_coin_hint="自動判斷"):
 
     results = []
     for (cx, cy, r), feat in zip(circles, features_list):
-        est_mm = (r / max_r) * ref_mm
+        est_mm = (r / ref_r) * ref_mm
 
         # 第一層：先看硬幣大小（區分「大硬幣區 50/20/10」與「中小硬幣區 5/1」）
-        # 第二層：同尺寸區間內，再看顏色特徵精準區分
-        if est_mm >= 24.5:
+        # 10元(26mm) 與 5元(22mm) 分界設在 23.0mm，保留邊緣陰影誤差空間
+        if est_mm >= 23.0:
             # 大硬幣區：50元(28.0mm 金色)、20元(26.85mm 雙色)、10元(26.0mm 銀色)
             if feat["is_bimetal"]:
                 denom = 20
@@ -274,11 +278,11 @@ def classify_coins_group(circles, img_rgb, max_coin_hint="自動判斷"):
                 denom = 10
         else:
             # 中小硬幣區：5元(22.0mm 銀色)、1元(20.0mm 紅銅色)
-            if feat["is_silver"] and est_mm >= 20.5:
+            if feat["is_silver"] and est_mm >= 19.2:
                 denom = 5
             elif feat["is_copper_red"] and est_mm <= 21.8:
                 denom = 1
-            elif est_mm >= 21.0:
+            elif est_mm >= 20.6:
                 denom = 5
             else:
                 denom = 1
